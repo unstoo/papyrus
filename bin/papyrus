@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolve symlink to find the real repository root
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+REPO_ROOT="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
+
+RUN_DIR="$REPO_ROOT/data/run"
+SERVER_PID_FILE="$RUN_DIR/server.pid"
+WEB_PID_FILE="$RUN_DIR/web.pid"
+SERVER_LOG="$RUN_DIR/server.log"
+WEB_LOG="$RUN_DIR/web.log"
+
+API_PORT="${PAPYRUS_PORT:-4321}"
+WEB_PORT="${PAPYRUS_WEB_PORT:-5173}"
+API_URL="http://127.0.0.1:${API_PORT}"
+WEB_URL="http://127.0.0.1:${WEB_PORT}"
+
+# Ensure node / homebrew are in PATH even in minimal shells
+if ! command -v node >/dev/null 2>&1; then
+  for candidate in "$HOME/.nvm/versions/node/"*/bin "/opt/homebrew/bin" "/usr/local/bin"; do
+    if [ -x "$candidate/node" ]; then
+      export PATH="$candidate:$PATH"
+      break
+    fi
+  done
+fi
+
+is_pid_running() {
+  local pid="$1"
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+read_pid() {
+  local file="$1"
+  if [ -f "$file" ]; then
+    tr -d '[:space:]' < "$file"
+  fi
+}
+
+stop_service() {
+  local name="$1"
+  local pid_file="$2"
+  local port="$3"
+
+  local pid
+  pid="$(read_pid "$pid_file")"
+
+  if [ -n "$pid" ] && is_pid_running "$pid"; then
+    kill "$pid" 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      if ! is_pid_running "$pid"; then
+        break
+      fi
+      sleep 0.25
+    done
+    if is_pid_running "$pid"; then
+      kill -9 "$pid" 2>/dev/null || true
+    fi
+    rm -f "$pid_file"
+    echo "Stopped $name (PID $pid)"
+    return 0
+  fi
+
+  rm -f "$pid_file"
+
+  # Fallback: check if a stray Papyrus process is still listening on the port
+  if command -v lsof >/dev/null 2>&1; then
+    local stray_pids
+    stray_pids="$(lsof -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null || true)"
+    if [ -n "$stray_pids" ]; then
+      local killed_any=0
+      for spid in $stray_pids; do
+        local cmdline
+        cmdline="$(ps -p "$spid" -o command= 2>/dev/null || true)"
+        if [[ "$cmdline" == *"$REPO_ROOT"* || "$cmdline" == *"papyrus"* ]]; then
+          kill "$spid" 2>/dev/null || true
+          killed_any=1
+          echo "Stopped stray $name (PID $spid)"
+        fi
+      done
+      if [ "$killed_any" -eq 1 ]; then
+        sleep 0.3
+        return 0
+      fi
+    fi
+  fi
+
+  echo "$name is not running"
+}
+
+wait_for_port() {
+  local port="$1"
+  local label="$2"
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    if command -v lsof >/dev/null 2>&1; then
+      if lsof -iTCP:"$port" -sTCP:LISTEN -P -n >/dev/null 2>&1; then
+        return 0
+      fi
+    elif curl -fsS "http://127.0.0.1:${port}/" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  echo "Warning: $label did not open port $port in time (check logs in $RUN_DIR)" >&2
+  return 1
+}
+
+start_all() {
+  mkdir -p "$RUN_DIR"
+
+  if [ ! -f "$REPO_ROOT/packages/server/dist/index.js" ]; then
+    echo "Building Papyrus server first..."
+    (cd "$REPO_ROOT" && pnpm build)
+  fi
+
+  local server_pid web_pid
+  server_pid="$(read_pid "$SERVER_PID_FILE")"
+  web_pid="$(read_pid "$WEB_PID_FILE")"
+
+  if [ -n "$server_pid" ] && is_pid_running "$server_pid"; then
+    echo "Papyrus API server already running (PID $server_pid) -> $API_URL"
+  else
+    rm -f "$SERVER_PID_FILE"
+    (
+      cd "$REPO_ROOT"
+      nohup node "$REPO_ROOT/packages/server/dist/index.js" > "$SERVER_LOG" 2>&1 < /dev/null &
+      echo $! > "$SERVER_PID_FILE"
+    )
+    server_pid="$(read_pid "$SERVER_PID_FILE")"
+    wait_for_port "$API_PORT" "Papyrus API server" || true
+    echo "Started Papyrus API server (PID $server_pid) -> $API_URL"
+  fi
+
+  if [ -n "$web_pid" ] && is_pid_running "$web_pid"; then
+    echo "Papyrus Web UI already running (PID $web_pid) -> $WEB_URL"
+  else
+    rm -f "$WEB_PID_FILE"
+    (
+      cd "$REPO_ROOT"
+      nohup "$REPO_ROOT/packages/web/node_modules/.bin/vite" "$REPO_ROOT/packages/web" --port "$WEB_PORT" > "$WEB_LOG" 2>&1 < /dev/null &
+      echo $! > "$WEB_PID_FILE"
+    )
+    web_pid="$(read_pid "$WEB_PID_FILE")"
+    wait_for_port "$WEB_PORT" "Papyrus Web UI" || true
+    echo "Started Papyrus Web UI (PID $web_pid) -> $WEB_URL"
+  fi
+}
+
+stop_all() {
+  stop_service "Papyrus Web UI" "$WEB_PID_FILE" "$WEB_PORT"
+  stop_service "Papyrus API server" "$SERVER_PID_FILE" "$API_PORT"
+}
+
+show_status() {
+  local server_pid web_pid
+  server_pid="$(read_pid "$SERVER_PID_FILE")"
+  web_pid="$(read_pid "$WEB_PID_FILE")"
+
+  if [ -n "$server_pid" ] && is_pid_running "$server_pid"; then
+    echo "API server: running (PID $server_pid) -> $API_URL"
+  else
+    echo "API server: stopped"
+  fi
+
+  if [ -n "$web_pid" ] && is_pid_running "$web_pid"; then
+    echo "Web UI:     running (PID $web_pid) -> $WEB_URL"
+  else
+    echo "Web UI:     stopped"
+  fi
+}
+
+show_help() {
+  cat <<EOF
+Papyrus — Local-first PDF reader & study companion
+
+Usage:
+  papyrus                Start Papyrus API server and Web UI
+  papyrus -R, --restart  Restart Papyrus servers
+  papyrus -S, --stop     Stop Papyrus servers
+  papyrus --status       Show running status
+  papyrus --logs         Tail server and web logs
+  papyrus -h, --help     Show this help message
+EOF
+}
+
+case "${1:-}" in
+  "")
+    start_all
+    ;;
+  -R|--restart)
+    stop_all
+    start_all
+    ;;
+  -S|--stop)
+    stop_all
+    ;;
+  --status)
+    show_status
+    ;;
+  --logs)
+    mkdir -p "$RUN_DIR"
+    touch "$SERVER_LOG" "$WEB_LOG"
+    tail -n 40 -f "$SERVER_LOG" "$WEB_LOG"
+    ;;
+  -h|--help)
+    show_help
+    ;;
+  *)
+    echo "Unknown option: $1" >&2
+    echo "" >&2
+    show_help >&2
+    exit 1
+    ;;
+esac

@@ -1,0 +1,8 @@
+node_modules/
+.pnpm-store/
+dist/
+data/
+.DS_Store
+*.log
+.env
+.env.local

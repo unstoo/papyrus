@@ -1,0 +1,82 @@
+@import "tailwindcss";
+@import "pdfjs-dist/web/pdf_viewer.css";
+@import "katex/dist/katex.min.css";
+
+:root {
+  color-scheme: light;
+}
+
+.dark {
+  color-scheme: dark;
+}
+
+/* Ensure PDF.js text layer aligns crisply and allows smooth text selection */
+.papyrus-text-layer.textLayer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  z-index: 2;
+}
+
+.papyrus-text-layer.textLayer span,
+.papyrus-text-layer.textLayer br {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.papyrus-text-layer.textLayer ::selection {
+  background: rgba(245, 158, 11, 0.35);
+}
+
+/* Prose styling for Markdown companion replies */
+.papyrus-prose p {
+  margin-bottom: 0.65rem;
+  line-height: 1.62;
+}
+.papyrus-prose p:last-child {
+  margin-bottom: 0;
+}
+.papyrus-prose ul,
+.papyrus-prose ol {
+  margin: 0.5rem 0 0.75rem 1.25rem;
+}
+.papyrus-prose ul {
+  list-style-type: disc;
+}
+.papyrus-prose ol {
+  list-style-type: decimal;
+}
+.papyrus-prose li {
+  margin-bottom: 0.3rem;
+  line-height: 1.55;
+}
+.papyrus-prose strong {
+  font-weight: 600;
+}
+.papyrus-prose blockquote {
+  border-left: 3px solid #d97706;
+  padding-left: 0.75rem;
+  margin: 0.6rem 0;
+  opacity: 0.85;
+}
+.papyrus-prose h1,
+.papyrus-prose h2,
+.papyrus-prose h3 {
+  font-weight: 600;
+  margin-top: 0.85rem;
+  margin-bottom: 0.35rem;
+}
+.papyrus-prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.86em;
+  padding: 0.1rem 0.3rem;
+  border-radius: 4px;
+  background: rgba(120, 113, 108, 0.14);
+}
